@@ -1,0 +1,13 @@
+<!--
+  Path prefix under which ClickHouse stores KeeperMap tables.
+  Required when the sink connector runs with exactlyOnce=true (it stores per-batch
+  offset records in KeeperMap to dedupe retries).
+
+  In local single-node mode there is no ClickHouse Keeper backing this, so KeeperMap
+  itself won't work — but the prefix being defined is harmless. The local sink
+  connector config disables exactlyOnce for this reason. In AWS this whole concern
+  is handled by ClickHouseKeeperInstallation + ClickHouseInstallation manifests.
+-->
+<clickhouse>
+    <keeper_map_path_prefix>/keeper_map_tables</keeper_map_path_prefix>
+</clickhouse>

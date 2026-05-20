@@ -1,0 +1,171 @@
+# Kafka Connect cluster (2 workers for HA). Talks to MSK using SASL_SSL with IAM auth.
+# Secrets are mounted into /etc/secrets/<name>/ via the ExternalSecret-backed K8s Secrets.
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: connect
+  namespace: cdc
+spec:
+  clusterIP: None     # headless, for stable per-pod DNS
+  selector:
+    app: connect
+  ports:
+    - name: rest
+      port: 8083
+      targetPort: 8083
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: connect-rest
+  namespace: cdc
+spec:
+  type: ClusterIP
+  selector:
+    app: connect
+  ports:
+    - name: rest
+      port: 8083
+      targetPort: 8083
+
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: connect
+  namespace: cdc
+spec:
+  serviceName: connect
+  replicas: 2
+  selector:
+    matchLabels:
+      app: connect
+  template:
+    metadata:
+      labels:
+        app: connect
+    spec:
+      serviceAccountName: cdc-connect
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: connect
+          # Built from aws/docker/Dockerfile.connect — Debezium 2.7 + clickhouse-kafka-connect + MSK IAM auth jar.
+          image: <YOUR_REGISTRY>/cdc-connect:2.7
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: rest
+              containerPort: 8083
+          env:
+            - name: BOOTSTRAP_SERVERS
+              value: "REPLACE_WITH_MSK_BOOTSTRAP_BROKERS_SASL_IAM"
+
+            - name: GROUP_ID
+              value: cdc-connect-cluster
+            - name: CONFIG_STORAGE_TOPIC
+              value: cdc.connect.configs
+            - name: OFFSET_STORAGE_TOPIC
+              value: cdc.connect.offsets
+            - name: STATUS_STORAGE_TOPIC
+              value: cdc.connect.status
+            - name: CONFIG_STORAGE_REPLICATION_FACTOR
+              value: "3"
+            - name: OFFSET_STORAGE_REPLICATION_FACTOR
+              value: "3"
+            - name: STATUS_STORAGE_REPLICATION_FACTOR
+              value: "3"
+            - name: OFFSET_FLUSH_INTERVAL_MS
+              value: "10000"
+
+            - name: KEY_CONVERTER
+              value: org.apache.kafka.connect.json.JsonConverter
+            - name: VALUE_CONVERTER
+              value: org.apache.kafka.connect.json.JsonConverter
+            - name: CONNECT_KEY_CONVERTER_SCHEMAS_ENABLE
+              value: "false"
+            - name: CONNECT_VALUE_CONVERTER_SCHEMAS_ENABLE
+              value: "false"
+
+            # FileConfigProvider lets connector configs reference secret files via ${file:/path:key}
+            - name: CONNECT_CONFIG_PROVIDERS
+              value: "file"
+            - name: CONNECT_CONFIG_PROVIDERS_FILE_CLASS
+              value: "org.apache.kafka.common.config.provider.FileConfigProvider"
+
+            # SASL_SSL with IAM for the Connect framework itself (worker→MSK for offsets/configs/status)
+            - name: CONNECT_SECURITY_PROTOCOL
+              value: SASL_SSL
+            - name: CONNECT_SASL_MECHANISM
+              value: AWS_MSK_IAM
+            - name: CONNECT_SASL_JAAS_CONFIG
+              value: "software.amazon.msk.auth.iam.IAMLoginModule required;"
+            - name: CONNECT_SASL_CLIENT_CALLBACK_HANDLER_CLASS
+              value: software.amazon.msk.auth.iam.IAMClientCallbackHandler
+
+            # Producer overrides (used by sources writing to topics)
+            - name: CONNECT_PRODUCER_SECURITY_PROTOCOL
+              value: SASL_SSL
+            - name: CONNECT_PRODUCER_SASL_MECHANISM
+              value: AWS_MSK_IAM
+            - name: CONNECT_PRODUCER_SASL_JAAS_CONFIG
+              value: "software.amazon.msk.auth.iam.IAMLoginModule required;"
+            - name: CONNECT_PRODUCER_SASL_CLIENT_CALLBACK_HANDLER_CLASS
+              value: software.amazon.msk.auth.iam.IAMClientCallbackHandler
+
+            # Consumer overrides (used by sinks reading from topics)
+            - name: CONNECT_CONSUMER_SECURITY_PROTOCOL
+              value: SASL_SSL
+            - name: CONNECT_CONSUMER_SASL_MECHANISM
+              value: AWS_MSK_IAM
+            - name: CONNECT_CONSUMER_SASL_JAAS_CONFIG
+              value: "software.amazon.msk.auth.iam.IAMLoginModule required;"
+            - name: CONNECT_CONSUMER_SASL_CLIENT_CALLBACK_HANDLER_CLASS
+              value: software.amazon.msk.auth.iam.IAMClientCallbackHandler
+
+            - name: CONNECT_PLUGIN_PATH
+              value: "/kafka/connect,/plugins"
+
+          volumeMounts:
+            - name: mysql-secret
+              mountPath: /etc/secrets/mysql
+              readOnly: true
+            - name: clickhouse-secret
+              mountPath: /etc/secrets/clickhouse
+              readOnly: true
+          resources:
+            requests:
+              cpu: "1"
+              memory: "2Gi"
+            limits:
+              cpu: "2"
+              memory: "4Gi"
+          readinessProbe:
+            httpGet:
+              path: /connectors
+              port: 8083
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8083
+            initialDelaySeconds: 60
+            periodSeconds: 30
+      volumes:
+        - name: mysql-secret
+          secret:
+            secretName: mysql-debezium    # created by ExternalSecret
+            items:
+              - { key: username, path: username }
+              - { key: password, path: password }
+              - { key: host,     path: host }
+              - { key: port,     path: port }
+        - name: clickhouse-secret
+          secret:
+            secretName: clickhouse-cdc
+            items:
+              - { key: username, path: username }
+              - { key: password, path: password }
+              - { key: host,     path: host }

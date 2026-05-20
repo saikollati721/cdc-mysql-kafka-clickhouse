@@ -1,0 +1,38 @@
+# Copy to terraform.tfvars and customize. Do not commit terraform.tfvars (it is gitignored).
+
+region       = "us-east-1"
+project_name = "cdc-mysql-ch"
+environment  = "dev"
+
+# Networking — must already exist
+vpc_id             = "vpc-0123456789abcdef0"
+private_subnet_ids = [
+  "subnet-aaaaaaaaaaaaaaaaa",
+  "subnet-bbbbbbbbbbbbbbbbb",
+  "subnet-ccccccccccccccccc",
+]
+
+# EKS workers' security group(s) that need access to MSK
+client_security_group_ids = ["sg-0123456789abcdef0"]
+
+# EKS — used to look up the OIDC provider for IRSA
+eks_cluster_name = "my-eks-cluster"
+
+# Source MySQL (RDS or external — either works)
+mysql_endpoint          = "my-mysql.cluster-xxxxxxxx.us-east-1.rds.amazonaws.com:3306"
+mysql_debezium_username = "debezium"
+# Prefer setting password via env: export TF_VAR_mysql_debezium_password='...'
+# mysql_debezium_password = "..."
+
+# ClickHouse runs in the same EKS cluster; endpoint is the internal service DNS
+clickhouse_endpoint = "clickhouse-cdc.cdc.svc.cluster.local"
+clickhouse_username = "cdc"
+# clickhouse_password = "..."   # prefer TF_VAR_clickhouse_password
+
+# Tiered storage — how many days before data moves from hot EBS to cold S3
+hot_to_cold_days     = 30    # move to S3 after 30 days
+cold_to_glacier_days = 180   # move to Glacier IR after 180 days (even cheaper)
+
+# EBS snapshots — how many daily/weekly snapshots to keep
+ebs_snapshot_daily_retention  = 7   # 7 daily snapshots (covers hot tier window)
+ebs_snapshot_weekly_retention = 4   # 4 weekly snapshots (1 month of weekly recovery points)

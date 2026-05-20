@@ -1,0 +1,77 @@
+# ServiceAccount with IRSA, ExternalSecrets that pull credentials from AWS Secrets Manager.
+# The connector JSON files are loaded from connectors/prod/ via the Kustomize
+# configMapGenerator in kustomization.yaml — not inlined here.
+#
+# Prereqs (one-time, cluster-wide):
+#   - External Secrets Operator: https://external-secrets.io/latest/introduction/getting-started/
+#   - A ClusterSecretStore named "aws-secrets-manager" pointing at SM in the right region.
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cdc-connect
+  namespace: cdc
+  annotations:
+    # Replace with the role ARN from `terraform output connect_iam_role_arn`.
+    eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/cdc-mysql-ch-dev-connect
+
+---
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata:
+  name: mysql-debezium
+  namespace: cdc
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: aws-secrets-manager
+    kind: ClusterSecretStore
+  target:
+    name: mysql-debezium
+    creationPolicy: Owner
+  data:
+    - secretKey: username
+      remoteRef:
+        key: cdc-mysql-ch/dev/mysql/debezium
+        property: username
+    - secretKey: password
+      remoteRef:
+        key: cdc-mysql-ch/dev/mysql/debezium
+        property: password
+    - secretKey: host
+      remoteRef:
+        key: cdc-mysql-ch/dev/mysql/debezium
+        property: host
+    - secretKey: port
+      remoteRef:
+        key: cdc-mysql-ch/dev/mysql/debezium
+        property: port
+
+---
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata:
+  name: clickhouse-cdc
+  namespace: cdc
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: aws-secrets-manager
+    kind: ClusterSecretStore
+  target:
+    name: clickhouse-cdc
+    creationPolicy: Owner
+  data:
+    - secretKey: username
+      remoteRef:
+        key: cdc-mysql-ch/dev/clickhouse/cdc
+        property: username
+    - secretKey: password
+      remoteRef:
+        key: cdc-mysql-ch/dev/clickhouse/cdc
+        property: password
+    - secretKey: host
+      remoteRef:
+        key: cdc-mysql-ch/dev/clickhouse/cdc
+        property: host

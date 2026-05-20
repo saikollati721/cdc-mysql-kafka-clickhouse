@@ -1,0 +1,33 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - 00-namespace.yaml
+  - 10-clickhouse-keeper.yaml
+  - 15-clickhouse-serviceaccount.yaml
+  - 20-clickhouse.yaml
+  - 25-schema-init-job.yaml
+  - 30-connect-config.yaml
+  - 40-connect-statefulset.yaml
+  - 50-register-connectors-job.yaml
+  - 60-clickhouse-ui.yaml
+
+configMapGenerator:
+  # Connector JSONs — loaded from connectors/prod/*.json
+  # Edit those files directly; no more inlining JSON inside YAML.
+  - name: cdc-connectors
+    namespace: cdc
+    options:
+      disableNameSuffixHash: true   # stable name so the Job volume mount works
+    files:
+      - debezium-mysql.json=../../connectors/prod/debezium-mysql.json
+      - clickhouse-sink.json=../../connectors/prod/clickhouse-sink.json
+
+  # ClickHouse schema — loaded from clickhouse/schema/prod/01-tables.sql
+  # Edit that file directly; the schema-init Job applies it on deploy.
+  - name: cdc-schema
+    namespace: cdc
+    options:
+      disableNameSuffixHash: true
+    files:
+      - 01-tables.sql=../../clickhouse/schema/prod/01-tables.sql

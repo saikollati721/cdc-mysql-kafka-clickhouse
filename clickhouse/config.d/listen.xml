@@ -1,0 +1,4 @@
+<clickhouse>
+    <!-- Bind to all interfaces so the port mapping works from the host -->
+    <listen_host>0.0.0.0</listen_host>
+</clickhouse>

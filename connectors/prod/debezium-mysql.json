@@ -1,0 +1,53 @@
+{
+  "name": "mysql-source-marketing",
+  "config": {
+    "connector.class": "io.debezium.connector.mysql.MySqlConnector",
+    "tasks.max": "1",
+
+    "database.hostname": "${file:/etc/secrets/mysql/host:host}",
+    "database.port":     "${file:/etc/secrets/mysql/port:port}",
+    "database.user":     "${file:/etc/secrets/mysql/username:username}",
+    "database.password": "${file:/etc/secrets/mysql/password:password}",
+    "database.server.id": "184054",
+
+    "database.include.list": "marketing",
+    "table.include.list": "marketing.account,marketing.audience",
+
+    "topic.prefix": "mysqla",
+    "schema.history.internal.kafka.bootstrap.servers": "${BOOTSTRAP_SERVERS}",
+    "schema.history.internal.kafka.topic": "mysqla.schema-history",
+
+    "schema.history.internal.producer.security.protocol": "SASL_SSL",
+    "schema.history.internal.producer.sasl.mechanism": "AWS_MSK_IAM",
+    "schema.history.internal.producer.sasl.jaas.config": "software.amazon.msk.auth.iam.IAMLoginModule required;",
+    "schema.history.internal.producer.sasl.client.callback.handler.class": "software.amazon.msk.auth.iam.IAMClientCallbackHandler",
+    "schema.history.internal.consumer.security.protocol": "SASL_SSL",
+    "schema.history.internal.consumer.sasl.mechanism": "AWS_MSK_IAM",
+    "schema.history.internal.consumer.sasl.jaas.config": "software.amazon.msk.auth.iam.IAMLoginModule required;",
+    "schema.history.internal.consumer.sasl.client.callback.handler.class": "software.amazon.msk.auth.iam.IAMClientCallbackHandler",
+
+    "snapshot.mode": "initial",
+    "snapshot.locking.mode": "minimal",
+    "include.schema.changes": "true",
+    "signal.data.collection": "marketing.debezium_signal",
+
+    "decimal.handling.mode": "double",
+    "time.precision.mode": "connect",
+
+    "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "key.converter.schemas.enable": "false",
+    "value.converter.schemas.enable": "false",
+
+    "tombstones.on.delete": "true",
+
+    "transforms": "unwrap",
+    "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState",
+    "transforms.unwrap.drop.tombstones": "false",
+    "transforms.unwrap.delete.handling.mode": "rewrite",
+    "transforms.unwrap.add.fields": "op,ts_ms,source.ts_ms,source.pos,source.file",
+
+    "topic.creation.default.partitions": "6",
+    "topic.creation.default.replication.factor": "3"
+  }
+}

@@ -1,0 +1,63 @@
+# One-shot Job that applies the ClickHouse schema (DDL) after the cluster is ready.
+# The SQL is loaded from the cdc-schema ConfigMap, which Kustomize builds from
+# clickhouse/schema/prod/01-tables.sql — edit that file, not this one.
+#
+# Re-run after schema changes:
+#   kubectl -n cdc delete job schema-init --ignore-not-found
+#   kubectl -n cdc apply -f 25-schema-init-job.yaml
+
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: schema-init
+  namespace: cdc
+spec:
+  backoffLimit: 10
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: schema-init
+          image: clickhouse/clickhouse-server:24.3
+          command:
+            - bash
+            - -c
+            - |
+              set -eu
+              CH_HOST="clickhouse-cdc.cdc.svc.cluster.local"
+              CH_PORT="9000"
+              CH_USER=$(cat /etc/secrets/clickhouse/username)
+              CH_PASS=$(cat /etc/secrets/clickhouse/password)
+
+              echo "Waiting for ClickHouse to be ready..."
+              until clickhouse-client \
+                --host "$CH_HOST" --port "$CH_PORT" \
+                --user "$CH_USER" --password "$CH_PASS" \
+                --query "SELECT 1" >/dev/null 2>&1; do
+                sleep 5
+              done
+
+              echo "Applying schema from /schema/01-tables.sql ..."
+              clickhouse-client \
+                --host "$CH_HOST" --port "$CH_PORT" \
+                --user "$CH_USER" --password "$CH_PASS" \
+                --multiquery < /schema/01-tables.sql
+
+              echo "Schema applied successfully."
+          volumeMounts:
+            - name: schema
+              mountPath: /schema
+            - name: clickhouse-secret
+              mountPath: /etc/secrets/clickhouse
+              readOnly: true
+      volumes:
+        - name: schema
+          configMap:
+            name: cdc-schema    # built by Kustomize configMapGenerator from clickhouse/schema/prod/01-tables.sql
+        - name: clickhouse-secret
+          secret:
+            secretName: clickhouse-cdc
+            items:
+              - { key: username, path: username }
+              - { key: password, path: password }

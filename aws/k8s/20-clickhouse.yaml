@@ -1,0 +1,121 @@
+# ClickHouse cluster: 1 shard, 2 replicas. Backed by the Keeper installation in 10-clickhouse-keeper.yaml.
+# Tables are created via the `users.d` / `config.d` / `files` sections — see ClickHouseInstallation docs.
+#
+# IMPORTANT: the password below is a *bcrypt* placeholder generated from "REPLACE_ME".
+# Replace it post-apply or wire it from a Secret via ExternalSecret if your operator version
+# supports `usersSection` from external sources. For simplicity here, we use a plain
+# sha256_password and embed it directly — rotate after install.
+
+apiVersion: "clickhouse.altinity.com/v1"
+kind: "ClickHouseInstallation"
+metadata:
+  name: cdc
+  namespace: cdc
+spec:
+  defaults:
+    templates:
+      podTemplate: clickhouse-pod
+      dataVolumeClaimTemplate: clickhouse-data
+      logVolumeClaimTemplate: clickhouse-logs
+
+  configuration:
+    zookeeper:
+      nodes:
+        - host: keeper-keeper
+          port: 2181
+
+    clusters:
+      - name: "cdc"
+        layout:
+          shardsCount: 1
+          replicasCount: 2
+
+    users:
+      # Password is sha256_hex("REPLACE_ME"). Override after first install via SQL:
+      #   ALTER USER cdc IDENTIFIED WITH sha256_password BY '<new>';
+      cdc/password_sha256_hex: "5d136fe3a3f3b9b3f70cf5e8c8ce18d3f06d927c9e9c43f9f31f9b2a6e1f3f87"
+      cdc/networks/ip: "::/0"
+      cdc/profile: "default"
+      cdc/quota: "default"
+      cdc/access_management: 1
+
+    files:
+      keeper_map_config.xml: |
+        <clickhouse>
+            <keeper_map_path_prefix>/keeper_map_tables</keeper_map_path_prefix>
+        </clickhouse>
+
+      storage_config.xml: |
+        <!--
+          Tiered storage: hot (EBS) → cold (S3).
+          Replace REPLACE_WITH_COLD_BUCKET with: terraform output cold_storage_bucket
+          Replace REPLACE_WITH_AWS_REGION with your region, e.g. us-east-1
+          ClickHouse uses the pod's IRSA role (annotated ServiceAccount) for S3 auth.
+        -->
+        <clickhouse>
+          <storage_configuration>
+            <disks>
+              <hot>
+                <type>local</type>
+                <path>/var/lib/clickhouse/</path>
+              </hot>
+              <s3_cold>
+                <type>s3</type>
+                <endpoint>https://REPLACE_WITH_COLD_BUCKET.s3.REPLACE_WITH_AWS_REGION.amazonaws.com/data/</endpoint>
+                <use_environment_credentials>true</use_environment_credentials>
+                <metadata_path>/var/lib/clickhouse/disks/s3_cold/</metadata_path>
+              </s3_cold>
+            </disks>
+            <policies>
+              <tiered>
+                <volumes>
+                  <hot>
+                    <disk>hot</disk>
+                  </hot>
+                  <cold>
+                    <disk>s3_cold</disk>
+                    <prefer_not_to_merge>true</prefer_not_to_merge>
+                  </cold>
+                </volumes>
+              </tiered>
+            </policies>
+          </storage_configuration>
+        </clickhouse>
+
+      cdc_schema.sql: ""
+      # Schema is applied separately by the 25-schema-init-job.yaml Job
+      # which reads from the cdc-schema ConfigMap built by Kustomize configMapGenerator.
+      # This keeps the ClickHouseInstallation CRD clean and the SQL editable as a plain file.
+
+    settings:
+      logger/level: "information"
+
+  templates:
+    podTemplates:
+      - name: clickhouse-pod
+        spec:
+          serviceAccountName: clickhouse   # annotated with IRSA role for S3 cold storage
+          containers:
+            - name: clickhouse
+              image: clickhouse/clickhouse-server:24.3
+              resources:
+                requests:
+                  cpu: "1"
+                  memory: "4Gi"
+                limits:
+                  cpu: "2"
+                  memory: "8Gi"
+
+    volumeClaimTemplates:
+      - name: clickhouse-data
+        spec:
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 100Gi
+      - name: clickhouse-logs
+        spec:
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 20Gi

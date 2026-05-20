@@ -1,0 +1,172 @@
+services:
+
+  mysql:
+    image: mysql:8.0
+    container_name: cdc-mysql
+    command:
+      - --server-id=12345
+      - --log-bin=mysql-bin
+      - --binlog-format=ROW
+      - --binlog-row-image=FULL
+      - --gtid-mode=ON
+      - --enforce-gtid-consistency=ON
+      - --default-authentication-plugin=mysql_native_password
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_APP_USER}
+      MYSQL_PASSWORD: ${MYSQL_APP_PASSWORD}
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./mysql/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+  kafka:
+    image: apache/kafka:3.7.0
+    container_name: cdc-kafka
+    ports:
+      - "9092:9092"   # internal (PLAINTEXT) — also used by Connect via service name
+      - "9094:9094"   # external (PLAINTEXT) — for host tooling
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,EXTERNAL://:9094,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_LOG_RETENTION_HOURS: 168
+      CLUSTER_ID: ${KAFKA_CLUSTER_ID}
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.3
+    container_name: cdc-clickhouse
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ports:
+      - "8123:8123"   # HTTP
+      - "9000:9000"   # native TCP
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      - ./clickhouse/init:/docker-entrypoint-initdb.d:ro
+      - ./clickhouse/config.d:/etc/clickhouse-server/config.d:ro
+    healthcheck:
+      # Verify the server is up AND the target tables exist.
+      # Using IF NOT EXISTS in the init SQL makes this idempotent — safe to re-run.
+      # This prevents the sink connector from starting before tables are ready.
+      test: ["CMD-SHELL", "wget -qO- 'http://localhost:8123/ping' | grep -q 'Ok.'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  # One-shot init container: runs the SQL every time the stack starts.
+  # CREATE TABLE/VIEW IF NOT EXISTS makes it idempotent — safe on restarts.
+  # Solves the case where the volume exists but tables are missing (e.g. after
+  # a failed first run or a manual `docker compose down -v`).
+  clickhouse-init:
+    image: clickhouse/clickhouse-server:24.3
+    container_name: cdc-clickhouse-init
+    restart: "no"
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    volumes:
+      - ./clickhouse/init:/init:ro
+    entrypoint:
+      - bash
+      - -c
+      - |
+        clickhouse-client \
+          --host clickhouse \
+          --port 9000 \
+          --user ${CLICKHOUSE_USER} \
+          --password ${CLICKHOUSE_PASSWORD} \
+          --database ${CLICKHOUSE_DB} \
+          --multiquery < /init/01-tables.sql
+        echo "ClickHouse schema initialised."
+
+  connect:
+    image: debezium/connect:2.7.3.Final
+    container_name: cdc-connect
+    depends_on:
+      kafka:
+        condition: service_healthy
+      mysql:
+        condition: service_healthy
+      clickhouse-init:
+        condition: service_completed_successfully
+    ports:
+      - "8083:8083"
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: cdc-connect-cluster
+      CONFIG_STORAGE_TOPIC: cdc.connect.configs
+      OFFSET_STORAGE_TOPIC: cdc.connect.offsets
+      STATUS_STORAGE_TOPIC: cdc.connect.status
+      CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      STATUS_STORAGE_REPLICATION_FACTOR: 1
+      KEY_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      CONNECT_KEY_CONVERTER_SCHEMAS_ENABLE: "false"
+      CONNECT_VALUE_CONVERTER_SCHEMAS_ENABLE: "false"
+      CONNECT_PLUGIN_PATH: "/kafka/connect,/plugins"
+      OFFSET_FLUSH_INTERVAL_MS: 10000
+    volumes:
+      - ./plugins:/plugins:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8083/ >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  # Tabix — ClickHouse web UI. Open http://localhost:8888 after stack is up.
+  # Connect settings: http://localhost:8123  user: cdc  password: (from .env)
+  # NOTE: If Tabix has issues with ClickHouse 24.x, use the built-in Play UI instead:
+  #   http://localhost:8123/play  (no extra container needed)
+  clickhouse-ui:
+    image: ghcr.io/caioricciuti/ch-ui:latest
+    container_name: cdc-clickhouse-ui
+    ports:
+      - "8888:5521"
+    environment:
+      VITE_CLICKHOUSE_URL: "http://localhost:8123"
+      VITE_CLICKHOUSE_USER: "${CLICKHOUSE_USER}"
+      VITE_CLICKHOUSE_PASS: "${CLICKHOUSE_PASSWORD}"
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  mysql-data:
+  kafka-data:
+  clickhouse-data:

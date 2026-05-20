@@ -1,0 +1,32 @@
+{
+  "name": "clickhouse-sink-marketing",
+  "config": {
+    "connector.class": "com.clickhouse.kafka.connect.ClickHouseSinkConnector",
+    "tasks.max": "6",
+
+    "hostname": "${file:/etc/secrets/clickhouse/host:host}",
+    "port": "8123",
+    "database": "cdc",
+    "username": "${file:/etc/secrets/clickhouse/username:username}",
+    "password": "${file:/etc/secrets/clickhouse/password:password}",
+    "ssl": "false",
+
+    "topics.regex": "mysqla\\.marketing\\.(account|audience)",
+    "topic2TableMap": "mysqla.marketing.account=account_raw,mysqla.marketing.audience=audience_raw",
+
+    "key.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "value.converter": "org.apache.kafka.connect.json.JsonConverter",
+    "key.converter.schemas.enable": "false",
+    "value.converter.schemas.enable": "false",
+
+    "schemas.enable": "false",
+    "exactlyOnce": "true",
+
+    "errors.tolerance": "all",
+    "errors.deadletterqueue.topic.name": "cdc.dlq.clickhouse",
+    "errors.deadletterqueue.topic.replication.factor": "3",
+    "errors.deadletterqueue.context.headers.enable": "true",
+    "errors.log.enable": "true",
+    "errors.log.include.messages": "false"
+  }
+}

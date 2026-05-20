@@ -1,0 +1,38 @@
+# Connect image used in EKS. Builds on the Debezium Connect base (Apache 2.0)
+# and side-loads:
+#   - clickhouse-kafka-connect (Apache 2.0)
+#   - aws-msk-iam-auth        (Apache 2.0) — required for SASL_SSL/AWS_MSK_IAM auth to MSK
+#
+# Build & push:
+#   docker buildx build --platform linux/amd64 \
+#     -t <registry>/cdc-connect:2.7 \
+#     -f aws/docker/Dockerfile.connect \
+#     --push .
+# Then update the image: field in aws/k8s/40-connect-statefulset.yaml.
+
+FROM debezium/connect:2.7
+
+USER root
+
+ARG CK_CONNECT_VERSION=v1.3.8
+ARG MSK_IAM_AUTH_VERSION=2.1.1
+
+RUN microdnf install -y unzip || dnf install -y unzip || yum install -y unzip || true
+
+# ClickHouse sink plugin into its own plugin-path subdirectory
+RUN mkdir -p /plugins/clickhouse-kafka-connect \
+ && cd /tmp \
+ && curl -fsSL -o ck.zip "https://github.com/ClickHouse/clickhouse-kafka-connect/releases/download/${CK_CONNECT_VERSION}/clickhouse-kafka-connect-${CK_CONNECT_VERSION#v}.zip" \
+ && unzip -q ck.zip -d /plugins/clickhouse-kafka-connect \
+ && rm -f ck.zip \
+ # flatten if the archive wraps a single subdirectory
+ && inner=$(find /plugins/clickhouse-kafka-connect -mindepth 1 -maxdepth 1 -type d | head -n1) \
+ && if [ -n "$inner" ] && [ -z "$(find /plugins/clickhouse-kafka-connect -maxdepth 1 -name '*.jar' -print -quit)" ]; then \
+        mv "$inner"/* /plugins/clickhouse-kafka-connect/ && rmdir "$inner"; \
+    fi
+
+# MSK IAM auth jar (fat jar; goes into the Connect lib path, not into a plugin subdir)
+RUN curl -fsSL -o /kafka/libs/aws-msk-iam-auth-${MSK_IAM_AUTH_VERSION}-all.jar \
+    "https://github.com/aws/aws-msk-iam-auth/releases/download/v${MSK_IAM_AUTH_VERSION}/aws-msk-iam-auth-${MSK_IAM_AUTH_VERSION}-all.jar"
+
+USER kafka

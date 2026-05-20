@@ -1,0 +1,53 @@
+# One-shot Job that registers both connectors against the Connect REST API.
+# Idempotent — uses PUT /connectors/<name>/config so re-running upserts.
+# Re-run after editing connector JSON in the ConfigMap:
+#   kubectl -n cdc delete job register-connectors --ignore-not-found
+#   kubectl -n cdc apply -f 50-register-connectors-job.yaml
+
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: register-connectors
+  namespace: cdc
+spec:
+  backoffLimit: 5
+  ttlSecondsAfterFinished: 3600
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: register
+          image: curlimages/curl:8.10.1
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              CONNECT_URL=http://connect-rest:8083
+              echo "waiting for Connect REST..."
+              until curl -fsS "$CONNECT_URL/" >/dev/null 2>&1; do sleep 5; done
+
+              for f in debezium-mysql.json clickhouse-sink.json; do
+                NAME=$(grep -oE '"name"[[:space:]]*:[[:space:]]*"[^"]+"' /configs/$f | head -1 | sed 's/.*"\([^"]*\)"[[:space:]]*$/\1/')
+                CFG=$(sed -n '/"config"/,$p' /configs/$f | sed '1s/.*"config"[[:space:]]*:[[:space:]]*//' | sed '$ s/}[[:space:]]*}[[:space:]]*$/}/')
+                echo ">> upserting $NAME"
+                printf '%s' "$CFG" | curl -fsS -X PUT \
+                  -H "Content-Type: application/json" \
+                  --data @- "$CONNECT_URL/connectors/$NAME/config" | head -c 200
+                echo
+              done
+
+              echo
+              echo "Final status:"
+              for n in mysql-source-marketing clickhouse-sink-marketing; do
+                printf "  %-30s " "$n"
+                curl -fsS "$CONNECT_URL/connectors/$n/status" | head -c 200
+                echo
+              done
+          volumeMounts:
+            - name: configs
+              mountPath: /configs
+      volumes:
+        - name: configs
+          configMap:
+            name: cdc-connectors

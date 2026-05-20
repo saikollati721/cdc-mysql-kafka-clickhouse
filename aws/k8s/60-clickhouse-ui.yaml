@@ -1,0 +1,95 @@
+# ch-ui — modern ClickHouse web UI compatible with ClickHouse 24.x.
+# Credentials are read from the clickhouse-cdc Secret (same one the sink connector uses),
+# projected via ExternalSecret from AWS Secrets Manager.
+#
+# Access: kubectl -n cdc port-forward svc/clickhouse-ui 8888:5521
+# Then open http://localhost:8888
+#
+# For the analytics team: expose via an internal ALB Ingress (see comment at bottom).
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: clickhouse-ui
+  namespace: cdc
+  labels:
+    app: clickhouse-ui
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: clickhouse-ui
+  template:
+    metadata:
+      labels:
+        app: clickhouse-ui
+    spec:
+      containers:
+        - name: ch-ui
+          image: ghcr.io/caioricciuti/ch-ui:latest
+          ports:
+            - containerPort: 5521
+          env:
+            - name: VITE_CLICKHOUSE_URL
+              value: "http://clickhouse-cdc.cdc.svc.cluster.local:8123"
+            - name: VITE_CLICKHOUSE_USER
+              valueFrom:
+                secretKeyRef:
+                  name: clickhouse-cdc    # populated by ExternalSecret from Secrets Manager
+                  key: username
+            - name: VITE_CLICKHOUSE_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: clickhouse-cdc
+                  key: password
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "200m"
+              memory: "128Mi"
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: clickhouse-ui
+  namespace: cdc
+spec:
+  type: ClusterIP
+  selector:
+    app: clickhouse-ui
+  ports:
+    - port: 5521
+      targetPort: 5521
+
+# ── Analytics team access (production) ────────────────────────────────────────
+# Uncomment and fill in to expose via an internal ALB (requires AWS Load Balancer
+# Controller installed on the cluster):
+#
+# ---
+# apiVersion: networking.k8s.io/v1
+# kind: Ingress
+# metadata:
+#   name: clickhouse-ui
+#   namespace: cdc
+#   annotations:
+#     kubernetes.io/ingress.class: alb
+#     alb.ingress.kubernetes.io/scheme: internal          # private, VPN-only
+#     alb.ingress.kubernetes.io/target-type: ip
+#     alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+#     alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:us-east-1:000000000000:certificate/REPLACE
+# spec:
+#   rules:
+#     - host: clickhouse-ui.internal.yourcompany.com
+#       http:
+#         paths:
+#           - path: /
+#             pathType: Prefix
+#             backend:
+#               service:
+#                 name: clickhouse-ui
+#                 port:
+#                   number: 5521
